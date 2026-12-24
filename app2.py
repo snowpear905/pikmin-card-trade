@@ -236,22 +236,28 @@ def render_countdown_and_actions(match_code, user_id, current_user):
             if remaining > 0:
                 st.markdown(f"#### ⏱️ 確認出發倒數：**`{mins:02d}:{secs:02d}`**")
                 st.progress(remaining / CONFIRM_SECONDS)
-                st.caption("雙方皆按下「我已出發」後，才會進入 5 分鐘面交倒數。")
+                st.caption("雙方皆按下「我已出發」後，才會進入 5 分鐘面交倒數；超時未出發將自動移出名單。")
             else:
-                if len(r["confirmed_ids"]) == 0:
-                    with store["lock"]:
-                        all_ids = r["all_member_ids"]
-                        remove_users_by_ids(all_ids, reason="雙方皆未確認出發（逾時）")
-                        store["active_matches"].pop(r["code"], None)
-                        for mid in all_ids:
-                            store["user_to_match"].pop(mid, None)
-                    st.session_state.notice = "⏰ 1 分鐘確認時間已到！由於雙方皆未確認出發，本次配對已自動解散並移出名單。"
+                # 倒數歸零：直接自動解散配對，未出發者移出池子並跳回首頁，已出發者放回等待中
+                with store["lock"]:
+                    all_ids = r["all_member_ids"]
+                    unconfirmed = [mid for mid in all_ids if mid not in r["confirmed_ids"]]
+                    keep_ids = [mid for mid in all_ids if mid in r["confirmed_ids"]]
+                    remove_users_by_ids(unconfirmed, reason="超時未出發（逾時）")
+                    set_users_status(keep_ids, "等待中")
+                    store["active_matches"].pop(r["code"], None)
+                    for mid in all_ids:
+                        store["user_to_match"].pop(mid, None)
+
+                if user_id not in r["confirmed_ids"]:
+                    st.session_state.notice = "⏰ 因為你超時沒有出發，已經移出池子，需要交換請重新登記！"
                     st.session_state.current_user = {}
                     st.session_state.step = "register"
-                    safe_rerun_app()
-                    return
                 else:
-                    st.error("#### ⏰ 1 分鐘確認時間已到！仍有夥伴未確認出發，請點擊下方按鈕移出未回應者並重新配對。")
+                    st.session_state.notice = "⏰ 對方超時未出發已移出池子，系統已將你放回排隊名單等待下一位夥伴！"
+                    st.session_state.step = "waiting"
+                safe_rerun_app()
+                return
         else:
             total_meetup = MEETUP_SECONDS + r["extra_seconds"]
             elapsed = time.time() - r["phase_start_time"]
@@ -288,52 +294,19 @@ def render_countdown_and_actions(match_code, user_id, current_user):
     if r["phase"] == "confirming":
         elapsed = time.time() - r["phase_start_time"]
         remaining = max(0, int(CONFIRM_SECONDS - elapsed))
-        c1, c2 = st.columns(2)
-        with c1:
-            if user_id not in r["confirmed_ids"]:
-                if st.button("🚶 我已出發前往交換區", type="primary", use_container_width=True):
-                    with store["lock"]:
-                        r["confirmed_ids"].add(user_id)
-                        for mid in r["all_member_ids"]:
-                            if mid in BOT_AUTO_CONFIRM_IDS:
-                                r["confirmed_ids"].add(mid)
-                        if set(r["all_member_ids"]).issubset(r["confirmed_ids"]):
-                            r["phase"] = "meetup"
-                            r["phase_start_time"] = time.time()
-                    safe_rerun_app()
-            else:
-                st.button("✅ 你已確認出發（等待對方）", disabled=True, use_container_width=True)
-        with c2:
-            if remaining > 0:
-                st.button(
-                    f"⏳ 等待對方出發（剩 {remaining} 秒可重配）",
-                    disabled=True,
-                    use_container_width=True
-                )
-            else:
-                if st.button("🔄 對方未出發，重新配對", type="primary", use_container_width=True):
-                    with store["lock"]:
-                        all_ids = r["all_member_ids"]
-                        unconfirmed = [mid for mid in all_ids if mid not in r["confirmed_ids"]]
-                        keep_ids = [mid for mid in all_ids if mid in r["confirmed_ids"]]
-                        remove_users_by_ids(unconfirmed, reason="未確認出發（逾時）")
-                        store["active_matches"].pop(r["code"], None)
-                        for mid in all_ids:
-                            store["user_to_match"].pop(mid, None)
-
-                        set_users_status(keep_ids, "等待中")
-                        if user_id in keep_ids:
-                            new_match = find_ttc_match(current_user)
-                            if new_match:
-                                st.session_state.step = "matched"
-                            else:
-                                upsert_user_to_pool(current_user, status="等待中")
-                                st.session_state.step = "waiting"
-                        else:
-                            st.session_state.notice = "因為你未確認出發，系統已將你移出名單；如需交換請重新登記。"
-                            st.session_state.current_user = {}
-                            st.session_state.step = "register"
-                    safe_rerun_app()
+        if user_id not in r["confirmed_ids"]:
+            if st.button("🚶 我已出發前往交換區", type="primary", use_container_width=True):
+                with store["lock"]:
+                    r["confirmed_ids"].add(user_id)
+                    for mid in r["all_member_ids"]:
+                        if mid in BOT_AUTO_CONFIRM_IDS:
+                            r["confirmed_ids"].add(mid)
+                    if set(r["all_member_ids"]).issubset(r["confirmed_ids"]):
+                        r["phase"] = "meetup"
+                        r["phase_start_time"] = time.time()
+                safe_rerun_app()
+        else:
+            st.button(f"✅ 你已確認出發（等待對方，剩 {remaining} 秒自動處理）", disabled=True, use_container_width=True)
     else:
         total_meetup = MEETUP_SECONDS + r["extra_seconds"]
         elapsed = time.time() - r["phase_start_time"]
@@ -585,7 +558,7 @@ elif st.session_state.step == "matched":
     if not r:
         uid = u.get("id")
         if uid in store["users_df"]["ID"].values:
-            st.session_state.notice = "對方已取消或變更本次配對，系統已將你放回排隊名單等待下一位夥伴！"
+            st.session_state.notice = "對方已取消或超時移出本次配對，系統已將你放回排隊名單等待下一位夥伴！"
             st.session_state.step = "waiting"
         else:
             removed = [log for log in reversed(store["removed_log"]) if log["ID"] == uid]
