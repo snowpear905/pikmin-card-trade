@@ -89,6 +89,8 @@ def upsert_user_to_pool(user, status="等待中"):
 
 
 def set_users_status(id_list, status):
+    if not id_list:
+        return
     df = store["users_df"]
     mask = df["ID"].isin(id_list)
     df.loc[mask, "狀態"] = status
@@ -236,7 +238,20 @@ def render_countdown_and_actions(match_code, user_id, current_user):
                 st.progress(remaining / CONFIRM_SECONDS)
                 st.caption("雙方皆按下「我已出發」後，才會進入 5 分鐘面交倒數。")
             else:
-                st.error("#### ⏰ 1 分鐘確認時間已到！仍有夥伴未確認出發，請點擊下方按鈕移出未回應者並重新配對。")
+                if len(r["confirmed_ids"]) == 0:
+                    with store["lock"]:
+                        all_ids = r["all_member_ids"]
+                        remove_users_by_ids(all_ids, reason="雙方皆未確認出發（逾時）")
+                        store["active_matches"].pop(r["code"], None)
+                        for mid in all_ids:
+                            store["user_to_match"].pop(mid, None)
+                    st.session_state.notice = "⏰ 1 分鐘確認時間已到！由於雙方皆未確認出發，本次配對已自動解散並移出名單。"
+                    st.session_state.current_user = {}
+                    st.session_state.step = "register"
+                    safe_rerun_app()
+                    return
+                else:
+                    st.error("#### ⏰ 1 分鐘確認時間已到！仍有夥伴未確認出發，請點擊下方按鈕移出未回應者並重新配對。")
         else:
             total_meetup = MEETUP_SECONDS + r["extra_seconds"]
             elapsed = time.time() - r["phase_start_time"]
@@ -287,12 +302,13 @@ def render_countdown_and_actions(match_code, user_id, current_user):
                     with store["lock"]:
                         all_ids = r["all_member_ids"]
                         unconfirmed = [mid for mid in all_ids if mid not in r["confirmed_ids"] and mid != user_id]
+                        keep_ids = [mid for mid in all_ids if mid not in unconfirmed]
                         remove_users_by_ids(unconfirmed, reason="未確認出發（逾時）")
                         store["active_matches"].pop(r["code"], None)
                         for mid in all_ids:
                             store["user_to_match"].pop(mid, None)
 
-                        set_users_status([user_id], "等待中")
+                        set_users_status(keep_ids, "等待中")
                         new_match = find_ttc_match(current_user)
                         if new_match:
                             st.session_state.step = "matched"
@@ -338,12 +354,13 @@ def render_countdown_and_actions(match_code, user_id, current_user):
                     with store["lock"]:
                         all_ids = r["all_member_ids"]
                         partner_ids = [mid for mid in all_ids if mid != user_id and mid not in r["done_ids"]]
+                        keep_ids = [mid for mid in all_ids if mid not in partner_ids]
                         remove_users_by_ids(partner_ids, reason="未到場（放鳥）")
                         store["active_matches"].pop(r["code"], None)
                         for mid in all_ids:
                             store["user_to_match"].pop(mid, None)
 
-                        set_users_status([user_id], "等待中")
+                        set_users_status(keep_ids, "等待中")
                         new_match = find_ttc_match(current_user)
                         if new_match:
                             st.session_state.step = "matched"
