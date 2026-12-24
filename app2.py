@@ -301,7 +301,7 @@ def render_countdown_and_actions(match_code, user_id, current_user):
                 if st.button("🔄 對方未出發，重新配對", type="primary", use_container_width=True):
                     with store["lock"]:
                         all_ids = r["all_member_ids"]
-                        unconfirmed = [mid for mid in all_ids if mid not in r["confirmed_ids"] and mid != user_id]
+                        unconfirmed = [mid for mid in all_ids if mid not in r["confirmed_ids"] ]
                         keep_ids = [mid for mid in all_ids if mid not in unconfirmed]
                         remove_users_by_ids(unconfirmed, reason="未確認出發（逾時）")
                         store["active_matches"].pop(r["code"], None)
@@ -353,8 +353,8 @@ def render_countdown_and_actions(match_code, user_id, current_user):
                 if st.button("🔄 對方未到場", type="primary", use_container_width=True):
                     with store["lock"]:
                         all_ids = r["all_member_ids"]
-                        partner_ids = [mid for mid in all_ids if mid != user_id and mid not in r["done_ids"]]
-                        keep_ids = [mid for mid in all_ids if mid not in partner_ids]
+                        partner_ids = [mid for mid in all_ids if mid not in r["done_ids"]]
+                        keep_ids = [mid for mid in all_ids if mid not in  r["done_ids"]]
                         remove_users_by_ids(partner_ids, reason="未到場（放鳥）")
                         store["active_matches"].pop(r["code"], None)
                         for mid in all_ids:
