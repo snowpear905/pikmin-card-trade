@@ -211,9 +211,9 @@ def find_ttc_match(user):
     return None
 
 
-# --- 獨立在最外層的 Fragment（兩段式倒數與狀態同步） ---
+# --- 獨立在最外層的 Fragment（倒數框 + 所有操作按鈕一起每 3 秒同步更新） ---
 @st.fragment(run_every="3s")
-def render_countdown_box(match_code, user_id):
+def render_countdown_and_actions(match_code, user_id, current_user):
     r = store["active_matches"].get(match_code)
     if (not r) or (store["user_to_match"].get(user_id) != match_code):
         safe_rerun_app()
@@ -255,6 +255,102 @@ def render_countdown_box(match_code, user_id):
                 st.caption("（雙方皆按下「已完成交換」後，才會正式結案移出名單）")
             else:
                 st.error("#### ⏰ 現場面交時間已到！若對方尚未到場，可點擊下方按鈕重新配對。")
+
+    st.write("")
+    if r["phase"] == "confirming":
+        elapsed = time.time() - r["phase_start_time"]
+        remaining = max(0, int(CONFIRM_SECONDS - elapsed))
+        c1, c2 = st.columns(2)
+        with c1:
+            if user_id not in r["confirmed_ids"]:
+                if st.button("🚶 我已出發前往交換區", type="primary", use_container_width=True):
+                    with store["lock"]:
+                        r["confirmed_ids"].add(user_id)
+                        for mid in r["all_member_ids"]:
+                            if mid in BOT_AUTO_CONFIRM_IDS:
+                                r["confirmed_ids"].add(mid)
+                        if set(r["all_member_ids"]).issubset(r["confirmed_ids"]):
+                            r["phase"] = "meetup"
+                            r["phase_start_time"] = time.time()
+                    safe_rerun_app()
+            else:
+                st.button("✅ 你已確認出發（等待對方）", disabled=True, use_container_width=True)
+        with c2:
+            if remaining > 0:
+                st.button(
+                    f"⏳ 等待對方出發（剩 {remaining} 秒可重配）",
+                    disabled=True,
+                    use_container_width=True
+                )
+            else:
+                if st.button("🔄 對方未出發，重新配對", type="primary", use_container_width=True):
+                    with store["lock"]:
+                        all_ids = r["all_member_ids"]
+                        unconfirmed = [mid for mid in all_ids if mid not in r["confirmed_ids"] and mid != user_id]
+                        remove_users_by_ids(unconfirmed, reason="未確認出發（逾時）")
+                        store["active_matches"].pop(r["code"], None)
+                        for mid in all_ids:
+                            store["user_to_match"].pop(mid, None)
+
+                        set_users_status([user_id], "等待中")
+                        new_match = find_ttc_match(current_user)
+                        if new_match:
+                            st.session_state.step = "matched"
+                        else:
+                            upsert_user_to_pool(current_user, status="等待中")
+                            st.session_state.step = "waiting"
+                    safe_rerun_app()
+    else:
+        total_meetup = MEETUP_SECONDS + r["extra_seconds"]
+        elapsed = time.time() - r["phase_start_time"]
+        remaining = max(0, int(total_meetup - elapsed))
+
+        c1, c2, c3 = st.columns(3)
+        with c1:
+            if user_id not in r["done_ids"]:
+                if st.button("✅ 已完成交換", type="primary", use_container_width=True):
+                    with store["lock"]:
+                        r["done_ids"].add(user_id)
+                        for mid in r["all_member_ids"]:
+                            if mid in BOT_AUTO_CONFIRM_IDS:
+                                r["done_ids"].add(mid)
+                        if set(r["all_member_ids"]).issubset(r["done_ids"]):
+                            all_ids = r["all_member_ids"]
+                            remove_users_by_ids(all_ids, reason="已完成交換")
+                            store["active_matches"].pop(r["code"], None)
+                            for mid in all_ids:
+                                store["user_to_match"].pop(mid, None)
+                            st.session_state.current_user = {}
+                            st.session_state.step = "done"
+                    safe_rerun_app()
+            else:
+                st.button("⏳ 已確認（等對方）", disabled=True, use_container_width=True)
+        with c2:
+            if st.button("➕ 延長 2 分鐘", use_container_width=True):
+                with store["lock"]:
+                    r["extra_seconds"] += 120
+                safe_rerun_app()
+        with c3:
+            if remaining > 0:
+                st.button(f"⏳ 等待到場（剩 {remaining} 秒）", disabled=True, use_container_width=True)
+            else:
+                if st.button("🔄 對方未到場", type="primary", use_container_width=True):
+                    with store["lock"]:
+                        all_ids = r["all_member_ids"]
+                        partner_ids = [mid for mid in all_ids if mid != user_id and mid not in r["done_ids"]]
+                        remove_users_by_ids(partner_ids, reason="未到場（放鳥）")
+                        store["active_matches"].pop(r["code"], None)
+                        for mid in all_ids:
+                            store["user_to_match"].pop(mid, None)
+
+                        set_users_status([user_id], "等待中")
+                        new_match = find_ttc_match(current_user)
+                        if new_match:
+                            st.session_state.step = "matched"
+                        else:
+                            upsert_user_to_pool(current_user, status="等待中")
+                            st.session_state.step = "waiting"
+                    safe_rerun_app()
 
 
 @st.fragment(run_every="3s")
@@ -475,103 +571,7 @@ elif st.session_state.step == "matched":
         st.markdown(f"**交換方式：**\n{r['detail']}")
         st.caption("💡 現場面交請共同出示此畫面並對光確認卡況無誤後再交換。")
 
-    render_countdown_box(r["code"], u["id"])
-
-    st.write("")
-    if r["phase"] == "confirming":
-        c1, c2 = st.columns(2)
-        with c1:
-            if u["id"] not in r["confirmed_ids"]:
-                if st.button("🚶 我已出發前往交換區", type="primary", use_container_width=True):
-                    with store["lock"]:
-                        r["confirmed_ids"].add(u["id"])
-                        for mid in r["all_member_ids"]:
-                            if mid in BOT_AUTO_CONFIRM_IDS:
-                                r["confirmed_ids"].add(mid)
-                        if set(r["all_member_ids"]).issubset(r["confirmed_ids"]):
-                            r["phase"] = "meetup"
-                            r["phase_start_time"] = time.time()
-                    st.rerun()
-            else:
-                st.button("✅ 你已確認出發（等待對方）", disabled=True, use_container_width=True)
-        with c2:
-            elapsed = time.time() - r["phase_start_time"]
-            remaining = max(0, int(CONFIRM_SECONDS - elapsed))
-            if remaining > 0:
-                st.button(
-                    f"⏳ 等待對方出發（剩 {remaining} 秒可重配）",
-                    disabled=True,
-                    use_container_width=True
-                )
-            else:
-                if st.button("🔄 對方未出發，重新配對", type="primary", use_container_width=True):
-                    with store["lock"]:
-                        all_ids = r["all_member_ids"]
-                        unconfirmed = [mid for mid in all_ids if mid not in r["confirmed_ids"] and mid != u["id"]]
-                        remove_users_by_ids(unconfirmed, reason="未確認出發（逾時）")
-                        store["active_matches"].pop(r["code"], None)
-                        for mid in all_ids:
-                            store["user_to_match"].pop(mid, None)
-
-                        set_users_status([u["id"]], "等待中")
-                        new_match = find_ttc_match(u)
-                        if new_match:
-                            st.session_state.step = "matched"
-                        else:
-                            upsert_user_to_pool(u, status="等待中")
-                            st.session_state.step = "waiting"
-                    st.rerun()
-    else:
-        total_meetup = MEETUP_SECONDS + r["extra_seconds"]
-        elapsed = time.time() - r["phase_start_time"]
-        remaining = max(0, int(total_meetup - elapsed))
-
-        c1, c2, c3 = st.columns(3)
-        with c1:
-            if u["id"] not in r["done_ids"]:
-                if st.button("✅ 已完成交換", type="primary", use_container_width=True):
-                    with store["lock"]:
-                        r["done_ids"].add(u["id"])
-                        for mid in r["all_member_ids"]:
-                            if mid in BOT_AUTO_CONFIRM_IDS:
-                                r["done_ids"].add(mid)
-                        if set(r["all_member_ids"]).issubset(r["done_ids"]):
-                            all_ids = r["all_member_ids"]
-                            remove_users_by_ids(all_ids, reason="已完成交換")
-                            store["active_matches"].pop(r["code"], None)
-                            for mid in all_ids:
-                                store["user_to_match"].pop(mid, None)
-                            st.session_state.current_user = {}
-                            st.session_state.step = "done"
-                    st.rerun()
-            else:
-                st.button("⏳ 已確認（等對方）", disabled=True, use_container_width=True)
-        with c2:
-            if st.button("➕ 延長 2 分鐘", use_container_width=True):
-                with store["lock"]:
-                    r["extra_seconds"] += 120
-                st.rerun()
-        with c3:
-            if remaining > 0:
-                st.button(f"⏳ 等待到場（剩 {remaining} 秒）", disabled=True, use_container_width=True)
-            else:
-                if st.button("🔄 對方未到場", type="primary", use_container_width=True):
-                    with store["lock"]:
-                        all_ids = r["all_member_ids"]
-                        partner_ids = [mid for mid in all_ids if mid != u["id"] and mid not in r["done_ids"]]
-                        remove_users_by_ids(partner_ids, reason="未到場（放鳥）")
-                        store["active_matches"].pop(r["code"], None)
-                        for mid in all_ids:
-                            store["user_to_match"].pop(mid, None)
-
-                        set_users_status([u["id"]], "等待中")
-                        new_match = find_ttc_match(u)
-                        if new_match:
-                            st.session_state.step = "matched"
-                        else:
-                            upsert_user_to_pool(u, status="等待中")
-                            st.session_state.step = "waiting"
-                    st.rerun()
+    render_countdown_and_actions(r["code"], u["id"], u)
 
     if st.button("✏️ 我想修改我的登記資料（取消本次配對）", use_container_width=True):
         with store["lock"]:
