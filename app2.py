@@ -238,7 +238,8 @@ def render_countdown_and_actions(match_code, user_id, current_user):
                 st.progress(remaining / CONFIRM_SECONDS)
                 st.caption("雙方皆按下「我已出發」後，才會進入 5 分鐘面交倒數；超時未出發將自動移出名單。")
             else:
-                # 倒數歸零：直接自動解散配對，未出發者移出池子並跳回首頁，已出發者放回等待中
+                # 倒數歸零：未出發者移出池子；已出發者改回等待中並「立刻重新配對」
+                new_match = None
                 with store["lock"]:
                     all_ids = r["all_member_ids"]
                     unconfirmed = [mid for mid in all_ids if mid not in r["confirmed_ids"]]
@@ -249,12 +250,18 @@ def render_countdown_and_actions(match_code, user_id, current_user):
                     for mid in all_ids:
                         store["user_to_match"].pop(mid, None)
 
+                    if user_id in keep_ids:
+                        new_match = find_ttc_match(current_user)
+
                 if user_id not in r["confirmed_ids"]:
                     st.session_state.notice = "⏰ 因為你超時沒有出發，已經移出池子，需要交換請重新登記！"
                     st.session_state.current_user = {}
                     st.session_state.step = "register"
+                elif new_match:
+                    st.session_state.notice = "⏰ 對方超時未出發已移出池子，系統已立即為你重新配對到新夥伴！"
+                    st.session_state.step = "matched"
                 else:
-                    st.session_state.notice = "⏰ 對方超時未出發已移出池子，系統已將你放回排隊名單等待下一位夥伴！"
+                    st.session_state.notice = "⏰ 對方超時未出發已移出池子，目前場內暫無符合的新夥伴，已將你放回排隊名單！"
                     st.session_state.step = "waiting"
                 safe_rerun_app()
                 return
@@ -342,6 +349,7 @@ def render_countdown_and_actions(match_code, user_id, current_user):
                 st.button(f"⏳ 等待到場（剩 {remaining} 秒）", disabled=True, use_container_width=True)
             else:
                 if st.button("🔄 對方未到場", type="primary", use_container_width=True):
+                    new_match = None
                     with store["lock"]:
                         all_ids = r["all_member_ids"]
                         partner_ids = [mid for mid in all_ids if mid not in r["done_ids"]]
@@ -354,23 +362,34 @@ def render_countdown_and_actions(match_code, user_id, current_user):
                         set_users_status(keep_ids, "等待中")
                         if user_id in keep_ids:
                             new_match = find_ttc_match(current_user)
-                            if new_match:
-                                st.session_state.step = "matched"
-                            else:
-                                upsert_user_to_pool(current_user, status="等待中")
-                                st.session_state.step = "waiting"
+
+                    if user_id in keep_ids:
+                        if new_match:
+                            st.session_state.step = "matched"
                         else:
-                            st.session_state.notice = "因為你未確認交換，系統已將你移出名單；如需交換請重新登記。"
-                            st.session_state.current_user = {}
-                            st.session_state.step = "register"
+                            upsert_user_to_pool(current_user, status="等待中")
+                            st.session_state.step = "waiting"
+                    else:
+                        st.session_state.notice = "因為你未確認交換，系統已將你移出名單；如需交換請重新登記。"
+                        st.session_state.current_user = {}
+                        st.session_state.step = "register"
                     safe_rerun_app()
 
 
 @st.fragment(run_every="3s")
-def render_waiting_poller(user_id):
-    if user_id and (user_id in store["user_to_match"]):
+def render_waiting_poller(user_id, current_user):
+    if not user_id:
+        return
+    if user_id in store["user_to_match"]:
         st.session_state.step = "matched"
         safe_rerun_app()
+        return
+    with store["lock"]:
+        if user_id in store["users_df"]["ID"].values:
+            new_match = find_ttc_match(current_user)
+            if new_match:
+                st.session_state.step = "matched"
+                safe_rerun_app()
 
 
 def render_status_lookup():
@@ -558,8 +577,15 @@ elif st.session_state.step == "matched":
     if not r:
         uid = u.get("id")
         if uid in store["users_df"]["ID"].values:
-            st.session_state.notice = "對方已取消或超時移出本次配對，系統已將你放回排隊名單等待下一位夥伴！"
-            st.session_state.step = "waiting"
+            new_match = None
+            with store["lock"]:
+                new_match = find_ttc_match(u)
+            if new_match:
+                st.session_state.notice = "對方已取消或超時移出本次配對，系統已立即為你重新配對到新夥伴！"
+                st.session_state.step = "matched"
+            else:
+                st.session_state.notice = "對方已取消或超時移出本次配對，目前暫無符合的新夥伴，已將你放回排隊名單！"
+                st.session_state.step = "waiting"
         else:
             removed = [log for log in reversed(store["removed_log"]) if log["ID"] == uid]
             reason = removed[0]["原因"] if removed else "已完成交換或超時移出"
@@ -604,7 +630,7 @@ elif st.session_state.step == "matched":
 # ==========================================
 elif st.session_state.step == "waiting":
     u = st.session_state.current_user
-    render_waiting_poller(u.get("id"))
+    render_waiting_poller(u.get("id"), u)
 
     with st.container(border=True):
         st.warning("### ⏳ 排隊配對中（自動偵測中...）")
