@@ -269,7 +269,20 @@ def render_countdown_and_actions(match_code, user_id, current_user):
                 st.progress(min(1.0, remaining / total_meetup))
                 st.caption("（雙方皆按下「已完成交換」後，才會正式結案移出名單）")
             else:
-                st.error("#### ⏰ 現場面交時間已到！若對方尚未到場，可點擊下方按鈕重新配對。")
+                if len(r["done_ids"]) == 0:
+                    with store["lock"]:
+                        all_ids = r["all_member_ids"]
+                        remove_users_by_ids(all_ids, reason="雙方皆未確認交換（逾時）")
+                        store["active_matches"].pop(r["code"], None)
+                        for mid in all_ids:
+                            store["user_to_match"].pop(mid, None)
+                    st.session_state.notice = "⏰ 現場面交時間已到！由於雙方皆未確認交換，本次配對已自動解散並移出名單。"
+                    st.session_state.current_user = {}
+                    st.session_state.step = "register"
+                    safe_rerun_app()
+                    return
+                else:
+                    st.error("#### ⏰ 現場面交時間已到！仍有夥伴未確認交換，請點擊下方按鈕移出未回應者並重新配對。")
 
     st.write("")
     if r["phase"] == "confirming":
@@ -301,20 +314,25 @@ def render_countdown_and_actions(match_code, user_id, current_user):
                 if st.button("🔄 對方未出發，重新配對", type="primary", use_container_width=True):
                     with store["lock"]:
                         all_ids = r["all_member_ids"]
-                        unconfirmed = [mid for mid in all_ids if mid not in r["confirmed_ids"] ]
-                        keep_ids = [mid for mid in all_ids if mid not in unconfirmed]
+                        unconfirmed = [mid for mid in all_ids if mid not in r["confirmed_ids"]]
+                        keep_ids = [mid for mid in all_ids if mid in r["confirmed_ids"]]
                         remove_users_by_ids(unconfirmed, reason="未確認出發（逾時）")
                         store["active_matches"].pop(r["code"], None)
                         for mid in all_ids:
                             store["user_to_match"].pop(mid, None)
 
                         set_users_status(keep_ids, "等待中")
-                        new_match = find_ttc_match(current_user)
-                        if new_match:
-                            st.session_state.step = "matched"
+                        if user_id in keep_ids:
+                            new_match = find_ttc_match(current_user)
+                            if new_match:
+                                st.session_state.step = "matched"
+                            else:
+                                upsert_user_to_pool(current_user, status="等待中")
+                                st.session_state.step = "waiting"
                         else:
-                            upsert_user_to_pool(current_user, status="等待中")
-                            st.session_state.step = "waiting"
+                            st.session_state.notice = "因為你未確認出發，系統已將你移出名單；如需交換請重新登記。"
+                            st.session_state.current_user = {}
+                            st.session_state.step = "register"
                     safe_rerun_app()
     else:
         total_meetup = MEETUP_SECONDS + r["extra_seconds"]
@@ -354,19 +372,24 @@ def render_countdown_and_actions(match_code, user_id, current_user):
                     with store["lock"]:
                         all_ids = r["all_member_ids"]
                         partner_ids = [mid for mid in all_ids if mid not in r["done_ids"]]
-                        keep_ids = [mid for mid in all_ids if mid not in  r["done_ids"]]
+                        keep_ids = [mid for mid in all_ids if mid in r["done_ids"]]
                         remove_users_by_ids(partner_ids, reason="未到場（放鳥）")
                         store["active_matches"].pop(r["code"], None)
                         for mid in all_ids:
                             store["user_to_match"].pop(mid, None)
 
                         set_users_status(keep_ids, "等待中")
-                        new_match = find_ttc_match(current_user)
-                        if new_match:
-                            st.session_state.step = "matched"
+                        if user_id in keep_ids:
+                            new_match = find_ttc_match(current_user)
+                            if new_match:
+                                st.session_state.step = "matched"
+                            else:
+                                upsert_user_to_pool(current_user, status="等待中")
+                                st.session_state.step = "waiting"
                         else:
-                            upsert_user_to_pool(current_user, status="等待中")
-                            st.session_state.step = "waiting"
+                            st.session_state.notice = "因為你未確認交換，系統已將你移出名單；如需交換請重新登記。"
+                            st.session_state.current_user = {}
+                            st.session_state.step = "register"
                     safe_rerun_app()
 
 
